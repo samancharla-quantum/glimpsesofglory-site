@@ -273,63 +273,33 @@
     return body;
   }
 
-  function submitViaIframe(url, body) {
-    return new Promise(function (resolve, reject) {
-      var frameName = 'gog-custom-frame';
-      var old = document.querySelector('iframe[name="' + frameName + '"]');
-      if (old) old.remove();
-      var iframe = document.createElement('iframe');
-      iframe.name = frameName;
-      iframe.title = 'Submitting your request';
-      iframe.style.display = 'none';
-      document.body.appendChild(iframe);
-
-      var hidden = document.createElement('form');
-      hidden.method = 'POST';
-      hidden.action = url;
-      hidden.target = frameName;
-      hidden.style.display = 'none';
-      var input = document.createElement('input');
-      input.type = 'hidden';
-      input.name = 'payload';
-      input.value = JSON.stringify(body);
-      hidden.appendChild(input);
-      var flag = document.createElement('input');
-      flag.type = 'hidden'; flag.name = 'iframe'; flag.value = '1';
-      hidden.appendChild(flag);
-      document.body.appendChild(hidden);
-
-      var timer = setTimeout(function () {
-        cleanup();
-        reject(new Error('That took too long. Please try again, or email us at hello@glimpsesofglory.shop.'));
-      }, 90000);
-
-      function onMsg(e) {
-        var origin = String(e.origin || '');
-        if (origin && origin !== 'null' && !/script\.google\.com$/.test(origin) && origin.indexOf('googleusercontent.com') < 0) return;
-        var data = e.data || {};
-        if (data.source !== 'gog-custom' || !data.result) return;
-        cleanup();
-        if (data.result.ok) resolve(data.result);
-        else reject(new Error(data.result.error || 'Your request could not be sent.'));
-      }
-      function cleanup() {
-        clearTimeout(timer);
-        window.removeEventListener('message', onMsg);
-        hidden.remove();
-        setTimeout(function () { iframe.remove(); }, 500);
-      }
-      window.addEventListener('message', onMsg);
-      hidden.submit();
-    });
+  /* script.google.com rejects the application/json preflight, and an iframe POST
+     never sees postMessage through Google's nested frames (the old 90s timeout).
+     text/plain is a simple request, so fetch can read the JSON, including errors. */
+  function mapSubmitError(err) {
+    if (err && err.name === 'AbortError') {
+      return new Error('That took too long. Please try again, or email us at hello@glimpsesofglory.shop.');
+    }
+    if (err instanceof TypeError) {
+      return new Error('We couldn\u2019t reach the request service. Please try again, or email us at hello@glimpsesofglory.shop.');
+    }
+    return err;
   }
 
   function submitRequest(body) {
-    if (/script\.google\.com/i.test(ENDPOINT)) return submitViaIframe(ENDPOINT, body);
+    var appsScript = /script\.google\.com/i.test(ENDPOINT);
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 90000);
+    function settle(err, data) {
+      clearTimeout(timer);
+      if (err) throw mapSubmitError(err);
+      return data;
+    }
     return fetch(ENDPOINT, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      headers: { 'Content-Type': appsScript ? 'text/plain;charset=utf-8' : 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal
     }).then(function (r) {
       return r.text().then(function (t) {
         var data = {};
@@ -337,6 +307,10 @@
         if (!r.ok || !data.ok) throw new Error(data.error || 'Your request could not be sent.');
         return data;
       });
+    }).then(function (data) {
+      return settle(null, data);
+    }, function (err) {
+      return settle(err);
     });
   }
 
